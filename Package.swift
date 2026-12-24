@@ -150,5 +150,6 @@ let package = Package(
             dependencies: ["AetherEngineSMB"],
             path: "Tests/AetherEngineSMBTests"
         ),
-    ]
+    ],
+    swiftLanguageModes: [.v5]
 )
