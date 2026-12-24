@@ -412,22 +412,47 @@ struct PerFrameBenchmark {
 
     /// AUD, the HDR10 SEI, then slice data with no `00 00` in it (as after emulation prevention).
     static func keyFramePacket(sliceBytes: Int) -> [UInt8] {
-        var rbsp: [UInt8] = [137, 24] + [UInt8](hdr10.masteringDisplay ?? Data()) + [144, 4]
-            + [UInt8](hdr10.contentLightLevel ?? Data()) + [0x80]
+        // MediaKit patch: byte-for-byte equivalent rewrite with explicit UInt8 loops so Swift 6.2
+        // (Xcode 26.3-26.6) type-checks in milliseconds under Release -O whole-module optimization.
+        var rbsp: [UInt8] = [137, 24]
+        if let display = hdr10.masteringDisplay { rbsp.append(contentsOf: [UInt8](display)) }
+        rbsp.append(144)
+        rbsp.append(4)
+        if let lightLevel = hdr10.contentLightLevel { rbsp.append(contentsOf: [UInt8](lightLevel)) }
+        rbsp.append(0x80)
         var sei: [UInt8] = [39 << 1, 1]
         var zeros = 0
         for byte in rbsp {
-            if zeros >= 2, byte <= 3 { sei.append(3); zeros = 0 }
+            if zeros >= 2 && byte <= 3 {
+                sei.append(3)
+                zeros = 0
+            }
             sei.append(byte)
             zeros = byte == 0 ? zeros + 1 : 0
         }
         rbsp.removeAll()
-        let nals: [[UInt8]] = [[35 << 1, 1, 0x50], sei]
-            + (0 ..< 4).map { i in [19 << 1, 1] + (0 ..< sliceBytes / 4).map { UInt8(0x11 &+ UInt8(truncatingIfNeeded: $0 &* 7 &+ i)) | 1 } }
-        return nals.flatMap { nal in
-            [UInt8(nal.count >> 24 & 0xFF), UInt8(nal.count >> 16 & 0xFF), UInt8(nal.count >> 8 & 0xFF),
-             UInt8(nal.count & 0xFF)] + nal
+        var nals: [[UInt8]] = [[35 << 1, 1, 0x50], sei]
+        let quarter = max(0, sliceBytes / 4)
+        for i in 0 ..< 4 {
+            var nal: [UInt8] = [19 << 1, 1]
+            nal.reserveCapacity(quarter + 2)
+            for j in 0 ..< quarter {
+                let mixed: UInt8 = 0x11 &+ UInt8(truncatingIfNeeded: (j &* 7) &+ i)
+                nal.append(mixed | 1)
+            }
+            nals.append(nal)
         }
+        var output: [UInt8] = []
+        output.reserveCapacity(nals.reduce(0) { $0 + $1.count + 4 })
+        for nal in nals {
+            let count = UInt32(nal.count)
+            output.append(UInt8((count >> 24) & 0xFF))
+            output.append(UInt8((count >> 16) & 0xFF))
+            output.append(UInt8((count >> 8) & 0xFF))
+            output.append(UInt8(count & 0xFF))
+            output.append(contentsOf: nal)
+        }
+        return output
     }
 
     private static func deviceName() -> String {
